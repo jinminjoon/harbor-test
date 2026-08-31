@@ -1,0 +1,891 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>더치페이 계산기</title>
+  <script src="https://cdn.tailwindcss.com/3.4.16"></script>
+  <!-- ⚠️ 모든 CDN 버전 고정. Babel 은 반드시 7.x (8.x 는 인라인 text/babel 미지원) -->
+  <script src="https://unpkg.com/react@18.3.1/umd/react.development.js" crossorigin></script>
+  <script src="https://unpkg.com/react-dom@18.3.1/umd/react-dom.development.js" crossorigin></script>
+  <script src="https://unpkg.com/@babel/standalone@7.25.9/babel.min.js"></script>
+  <style>
+    @keyframes fadeInUp {
+      from { opacity: 0; transform: translateY(6px); }
+      to   { opacity: 1; transform: translateY(0); }
+    }
+    .animate-fade-in-up { animation: fadeInUp .2s ease-out; }
+
+    /* 숫자 입력의 스피너 제거 */
+    input[type="number"]::-webkit-outer-spin-button,
+    input[type="number"]::-webkit-inner-spin-button { -webkit-appearance: none; margin: 0; }
+    input[type="number"] { -moz-appearance: textfield; }
+  </style>
+</head>
+<body class="bg-slate-100">
+  <div id="root"></div>
+
+  <script type="text/babel">
+    const { useState, useEffect, useMemo, useCallback, useRef } = React;
+
+    // ========================================
+    // 🎨 Design System Components
+    // ========================================
+
+    function Button({
+      children,
+      variant = 'primary',
+      size = 'md',
+      disabled = false,
+      onClick,
+      type = 'button',
+      className = '',
+      ...rest
+    }) {
+      const base =
+        'inline-flex items-center justify-center gap-1.5 rounded-xl font-semibold transition ' +
+        'focus:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:ring-indigo-500 ' +
+        'disabled:opacity-40 disabled:cursor-not-allowed';
+
+      const variants = {
+        primary: 'bg-indigo-600 text-white hover:bg-indigo-700 active:bg-indigo-800 shadow-sm',
+        secondary: 'bg-white text-slate-700 border border-slate-300 hover:bg-slate-50 active:bg-slate-100',
+        danger: 'bg-rose-600 text-white hover:bg-rose-700 active:bg-rose-800 shadow-sm',
+        ghost: 'bg-transparent text-slate-500 hover:bg-slate-200/70 active:bg-slate-300/70',
+      };
+
+      const sizes = {
+        sm: 'px-2.5 py-1.5 text-xs',
+        md: 'px-4 py-2.5 text-sm',
+        lg: 'px-5 py-3 text-base',
+      };
+
+      return (
+        <button
+          type={type}
+          onClick={onClick}
+          disabled={disabled}
+          className={`${base} ${variants[variant]} ${sizes[size]} ${className}`}
+          {...rest}
+        >
+          {children}
+        </button>
+      );
+    }
+
+    function Input({
+      id,
+      type = 'text',
+      label,
+      value,
+      onChange,
+      placeholder,
+      error,
+      hint,
+      disabled = false,
+      className = '',
+      ...rest
+    }) {
+      const describedBy = error ? `${id}-error` : hint ? `${id}-hint` : undefined;
+
+      return (
+        <div className={className}>
+          {label && (
+            <label htmlFor={id} className="block text-sm font-medium text-slate-700 mb-1.5">
+              {label}
+            </label>
+          )}
+          <input
+            id={id}
+            type={type}
+            value={value}
+            onChange={onChange}
+            placeholder={placeholder}
+            disabled={disabled}
+            aria-invalid={error ? 'true' : undefined}
+            aria-describedby={describedBy}
+            className={
+              'w-full rounded-xl border px-3 py-2.5 text-sm text-slate-900 placeholder-slate-400 transition ' +
+              'focus:outline-none focus:ring-2 disabled:bg-slate-100 ' +
+              (error
+                ? 'border-rose-400 focus:border-rose-500 focus:ring-rose-200'
+                : 'border-slate-300 focus:border-indigo-500 focus:ring-indigo-200')
+            }
+            {...rest}
+          />
+          {error && <p id={`${id}-error`} role="alert" className="mt-1.5 text-sm text-rose-600">{error}</p>}
+          {!error && hint && <p id={`${id}-hint`} className="mt-1.5 text-xs text-slate-500">{hint}</p>}
+        </div>
+      );
+    }
+
+    function Select({ id, label, value, onChange, options, className = '' }) {
+      return (
+        <div className={className}>
+          {label && (
+            <label htmlFor={id} className="block text-sm font-medium text-slate-700 mb-1.5">
+              {label}
+            </label>
+          )}
+          <select
+            id={id}
+            value={value}
+            onChange={onChange}
+            className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-sm text-slate-900 transition focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-200"
+          >
+            {options.map((opt) => (
+              <option key={opt.value} value={opt.value}>{opt.label}</option>
+            ))}
+          </select>
+        </div>
+      );
+    }
+
+    function Card({ children, className = '' }) {
+      return (
+        <section className={`rounded-2xl bg-white p-5 shadow-sm ring-1 ring-slate-900/5 sm:p-6 ${className}`}>
+          {children}
+        </section>
+      );
+    }
+
+    function SectionTitle({ step, title, description, right }) {
+      return (
+        <div className="mb-4 flex items-start justify-between gap-3">
+          <div className="flex items-start gap-3">
+            <span className="mt-0.5 inline-flex h-6 w-6 flex-shrink-0 items-center justify-center rounded-full bg-indigo-600 text-xs font-bold text-white">
+              {step}
+            </span>
+            <div>
+              <h2 className="text-base font-semibold text-slate-900">{title}</h2>
+              {description && <p className="mt-0.5 text-sm text-slate-500">{description}</p>}
+            </div>
+          </div>
+          {right}
+        </div>
+      );
+    }
+
+    function Badge({ children, tone = 'slate', className = '' }) {
+      const tones = {
+        slate: 'bg-slate-100 text-slate-600',
+        indigo: 'bg-indigo-50 text-indigo-700',
+        green: 'bg-emerald-50 text-emerald-700',
+        amber: 'bg-amber-50 text-amber-700',
+      };
+      return (
+        <span className={`inline-flex items-center rounded-full px-2 py-0.5 text-xs font-medium ${tones[tone]} ${className}`}>
+          {children}
+        </span>
+      );
+    }
+
+    function Modal({ isOpen, onClose, title, children, size = 'md' }) {
+      // ESC 로 닫기
+      useEffect(() => {
+        if (!isOpen) return;
+        const onKeyDown = (e) => { if (e.key === 'Escape') onClose(); };
+        window.addEventListener('keydown', onKeyDown);
+        return () => window.removeEventListener('keydown', onKeyDown);
+      }, [isOpen, onClose]);
+
+      if (!isOpen) return null;
+
+      const sizes = { sm: 'max-w-sm', md: 'max-w-md', lg: 'max-w-2xl' };
+
+      return (
+        <div className="fixed inset-0 z-50 flex items-end justify-center bg-slate-900/50 p-4 sm:items-center" role="dialog" aria-modal="true" aria-label={title}>
+          <div className="absolute inset-0" onClick={onClose} aria-hidden="true" />
+          <div className={`animate-fade-in-up relative w-full ${sizes[size]} rounded-2xl bg-white p-6 shadow-xl`}>
+            <div className="mb-4 flex items-center justify-between">
+              <h3 className="text-lg font-semibold text-slate-900">{title}</h3>
+              <Button variant="ghost" size="sm" onClick={onClose} aria-label="닫기">✕</Button>
+            </div>
+            {children}
+          </div>
+        </div>
+      );
+    }
+
+    // ========================================
+    // 🔧 Utilities
+    // ========================================
+
+    const STORAGE_KEY = 'dutchpay-state-v1';
+
+    const won = (n) => `${Math.round(n).toLocaleString('ko-KR')}원`;
+
+    let idSeed = 0;
+    const nextId = () => `${Date.now().toString(36)}-${idSeed++}`;
+
+    const SHARED = 'SHARED'; // 공용 메뉴를 뜻하는 ownerId
+
+    function loadState() {
+      try {
+        const raw = localStorage.getItem(STORAGE_KEY);
+        return raw ? JSON.parse(raw) : null;
+      } catch (e) {
+        return null;
+      }
+    }
+
+    function saveState(state) {
+      try {
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+      } catch (e) {
+        /* 저장이 차단된 환경 — 기능은 그대로 동작한다 */
+      }
+    }
+
+    // ========================================
+    // 🧮 핵심 계산 로직
+    //   📦 배열: people / items / results 를 배열로 다룬다
+    //   🔁 반복문: for 문으로 항목과 인원을 순회한다
+    //   🔀 조건 분기: 공용/개인, 할인 방식, 반올림 잔액을 if/else 로 처리한다
+    // ========================================
+
+    function calculateSplit(people, items, discount, roundUnit) {
+      // ---- 📦 1) 인원 수만큼 결과 배열을 만든다 ----
+      const results = [];
+      for (let i = 0; i < people.length; i++) {
+        results.push({
+          id: people[i].id,
+          name: people[i].name,
+          personal: 0,   // 본인이 먹은 메뉴 합계
+          shared: 0,     // 공용 메뉴에서 나눠 받은 금액
+          subtotal: 0,   // personal + shared
+          discount: 0,   // 배분받은 할인액
+          final: 0,      // 최종 낼 금액
+          menus: [],     // 이 사람이 먹은 메뉴 이름 배열
+        });
+      }
+
+      // 인원이 없으면 계산할 것도 없다.
+      if (results.length === 0) {
+        return { results, subtotalSum: 0, discountAmount: 0, totalFinal: 0, sharedTotal: 0 };
+      }
+
+      // ---- 🔁 2) 메뉴 항목을 순회하며 각자에게 금액을 쌓는다 ----
+      let subtotalSum = 0;
+      let sharedTotal = 0;
+
+      for (let i = 0; i < items.length; i++) {
+        const item = items[i];
+        const price = Number(item.price) || 0;
+        const qty = Number(item.qty) || 0;
+        const amount = price * qty;
+
+        // 🔀 값이 없는 항목은 건너뛴다
+        if (amount <= 0) continue;
+
+        subtotalSum += amount;
+
+        if (item.ownerId === SHARED) {
+          // 🔀 공용 메뉴 → 전체 인원으로 균등 분배
+          sharedTotal += amount;
+          const perHead = amount / results.length;
+          for (let j = 0; j < results.length; j++) {
+            results[j].shared += perHead;
+            results[j].menus.push(`${item.name} (공용)`);
+          }
+        } else {
+          // 🔀 개인 메뉴 → 주인에게만 더한다
+          for (let j = 0; j < results.length; j++) {
+            if (results[j].id === item.ownerId) {
+              results[j].personal += amount;
+              results[j].menus.push(qty > 1 ? `${item.name} x${qty}` : item.name);
+              break; // 주인을 찾았으면 더 볼 필요 없다
+            }
+          }
+        }
+      }
+
+      for (let i = 0; i < results.length; i++) {
+        results[i].subtotal = results[i].personal + results[i].shared;
+      }
+
+      // ---- 🔀 3) 할인 계산 (정률 / 정액) ----
+      let discountAmount = 0;
+      const discountValue = Number(discount.value) || 0;
+
+      if (discountValue > 0 && subtotalSum > 0) {
+        if (discount.type === 'percent') {
+          const rate = Math.min(discountValue, 100); // 100% 를 넘길 수 없다
+          discountAmount = subtotalSum * (rate / 100);
+        } else {
+          discountAmount = Math.min(discountValue, subtotalSum); // 총액보다 클 수 없다
+        }
+      }
+
+      // ---- 🔁 4) 할인액을 각자 사용 금액 비율대로 나눈다 ----
+      for (let i = 0; i < results.length; i++) {
+        const share = subtotalSum > 0 ? results[i].subtotal / subtotalSum : 0;
+        results[i].discount = discountAmount * share;
+        results[i].final = results[i].subtotal - results[i].discount;
+      }
+
+      // ---- 🔁🔀 5) 반올림 단위에 맞춰 정리하고, 생긴 차액을 조정한다 ----
+      const unit = Number(roundUnit) || 1;
+      const targetTotal = subtotalSum - discountAmount;
+
+      let roundedSum = 0;
+      for (let i = 0; i < results.length; i++) {
+        results[i].final = Math.round(results[i].final / unit) * unit;
+        roundedSum += results[i].final;
+      }
+
+      // 반올림 때문에 총합이 안 맞으면, 가장 많이 낸 사람에게 차액을 몰아준다.
+      const diff = targetTotal - roundedSum;
+      if (Math.abs(diff) >= 0.5) {
+        let topIndex = 0;
+        for (let i = 1; i < results.length; i++) {
+          if (results[i].final > results[topIndex].final) topIndex = i;
+        }
+        results[topIndex].final += diff;
+        results[topIndex].adjusted = true;
+      }
+
+      let totalFinal = 0;
+      for (let i = 0; i < results.length; i++) {
+        totalFinal += results[i].final;
+      }
+
+      return { results, subtotalSum, discountAmount, totalFinal, sharedTotal };
+    }
+
+    // 정산 결과를 텍스트로 만들어 공유할 수 있게 한다.
+    function buildSummaryText(summary) {
+      const lines = ['💸 더치페이 정산 결과', ''];
+      for (let i = 0; i < summary.results.length; i++) {
+        const r = summary.results[i];
+        lines.push(`${r.name}: ${won(r.final)}`);
+      }
+      lines.push('');
+      lines.push(`총 주문 금액: ${won(summary.subtotalSum)}`);
+      if (summary.discountAmount > 0) lines.push(`할인: -${won(summary.discountAmount)}`);
+      lines.push(`최종 합계: ${won(summary.totalFinal)}`);
+      return lines.join('\n');
+    }
+
+    // ========================================
+    // 🧩 Common Components
+    // ========================================
+
+    function Header() {
+      return (
+        <header className="mb-8 text-center">
+          <div className="mb-3 inline-flex h-14 w-14 items-center justify-center rounded-2xl bg-indigo-600 text-2xl shadow-lg shadow-indigo-600/25">
+            💸
+          </div>
+          <h1 className="text-3xl font-bold tracking-tight text-slate-900 sm:text-4xl">더치페이 계산기</h1>
+          <p className="mt-2 text-slate-600">각자 먹은 메뉴와 할인까지 반영해서 정확하게 나눠 드려요.</p>
+        </header>
+      );
+    }
+
+    function EmptyState({ icon, message }) {
+      return (
+        <div className="rounded-xl border-2 border-dashed border-slate-200 bg-slate-50 py-8 text-center">
+          <div className="mb-2 text-2xl">{icon}</div>
+          <p className="text-sm text-slate-500">{message}</p>
+        </div>
+      );
+    }
+
+    // ========================================
+    // 📄 Page Sections
+    // ========================================
+
+    function PeopleSection({ people, onAdd, onRename, onRemove }) {
+      const [name, setName] = useState('');
+      const inputRef = useRef(null);
+
+      const handleAdd = () => {
+        const trimmed = name.trim();
+        // 🔀 이름이 비었으면 순번으로 채운다
+        onAdd(trimmed || `사람 ${people.length + 1}`);
+        setName('');
+        if (inputRef.current) inputRef.current.focus();
+      };
+
+      return (
+        <Card>
+          <SectionTitle
+            step="1"
+            title="인원"
+            description="함께 계산할 사람을 추가하세요."
+            right={<Badge tone="indigo">{people.length}명</Badge>}
+          />
+
+          <div className="flex gap-2">
+            <input
+              ref={inputRef}
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); handleAdd(); } }}
+              placeholder="이름 (예: 민준)"
+              aria-label="추가할 사람 이름"
+              className="w-full rounded-xl border border-slate-300 px-3 py-2.5 text-sm text-slate-900 placeholder-slate-400 transition focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-200"
+            />
+            <Button onClick={handleAdd} className="flex-shrink-0">+ 추가</Button>
+          </div>
+
+          {people.length === 0 ? (
+            <div className="mt-4">
+              <EmptyState icon="🙋" message="아직 인원이 없어요. 이름을 추가해 주세요." />
+            </div>
+          ) : (
+            <ul className="mt-4 space-y-2">
+              {people.map((person, index) => (
+                <li key={person.id} className="flex items-center gap-2 rounded-xl bg-slate-50 px-3 py-2">
+                  <span className="flex h-7 w-7 flex-shrink-0 items-center justify-center rounded-full bg-white text-xs font-semibold text-slate-500 ring-1 ring-slate-200">
+                    {index + 1}
+                  </span>
+                  <input
+                    value={person.name}
+                    onChange={(e) => onRename(person.id, e.target.value)}
+                    aria-label={`${index + 1}번 사람 이름`}
+                    className="min-w-0 flex-1 rounded-lg border border-transparent bg-transparent px-2 py-1 text-sm font-medium text-slate-800 transition hover:border-slate-200 focus:border-indigo-400 focus:bg-white focus:outline-none"
+                  />
+                  <Button variant="ghost" size="sm" onClick={() => onRemove(person.id)} aria-label={`${person.name} 삭제`}>
+                    삭제
+                  </Button>
+                </li>
+              ))}
+            </ul>
+          )}
+        </Card>
+      );
+    }
+
+    function ItemsSection({ people, items, onAdd, onRemove }) {
+      const [name, setName] = useState('');
+      const [price, setPrice] = useState('');
+      const [qty, setQty] = useState('1');
+      const [ownerId, setOwnerId] = useState(SHARED);
+      const [error, setError] = useState(null);
+
+      // 인원이 지워졌는데 그 사람이 선택돼 있으면 공용으로 되돌린다.
+      useEffect(() => {
+        if (ownerId === SHARED) return;
+        const stillExists = people.some((p) => p.id === ownerId);
+        if (!stillExists) setOwnerId(SHARED);
+      }, [people, ownerId]);
+
+      const ownerOptions = useMemo(() => {
+        const options = [{ value: SHARED, label: '🍚 공용 (모두 나눔)' }];
+        for (let i = 0; i < people.length; i++) {
+          options.push({ value: people[i].id, label: people[i].name });
+        }
+        return options;
+      }, [people]);
+
+      const handleAdd = () => {
+        const trimmedName = name.trim();
+        const priceNumber = Number(price);
+
+        // 🔀 입력 검증
+        if (!trimmedName) { setError('메뉴 이름을 입력해 주세요.'); return; }
+        if (!price || Number.isNaN(priceNumber) || priceNumber <= 0) { setError('가격을 0보다 크게 입력해 주세요.'); return; }
+
+        setError(null);
+        onAdd({
+          id: nextId(),
+          name: trimmedName,
+          price: priceNumber,
+          qty: Math.max(1, Number(qty) || 1),
+          ownerId,
+        });
+        setName('');
+        setPrice('');
+        setQty('1');
+      };
+
+      const ownerLabel = (id) => {
+        if (id === SHARED) return '공용';
+        for (let i = 0; i < people.length; i++) {
+          if (people[i].id === id) return people[i].name;
+        }
+        return '알 수 없음';
+      };
+
+      return (
+        <Card>
+          <SectionTitle
+            step="2"
+            title="먹은 메뉴"
+            description="누가 무엇을 먹었는지 넣어 주세요. 공용으로 두면 인원수대로 나눕니다."
+            right={<Badge tone="indigo">{items.length}건</Badge>}
+          />
+
+          <div className="grid gap-3 rounded-xl bg-slate-50 p-4">
+            <div className="grid gap-3 sm:grid-cols-2">
+              <Input
+                id="item-name"
+                label="메뉴 이름"
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+                onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); handleAdd(); } }}
+                placeholder="예: 삼겹살 2인분"
+              />
+              <Select
+                id="item-owner"
+                label="먹은 사람"
+                value={ownerId}
+                onChange={(e) => setOwnerId(e.target.value)}
+                options={ownerOptions}
+              />
+            </div>
+            <div className="grid grid-cols-2 gap-3">
+              <Input
+                id="item-price"
+                type="number"
+                label="가격 (원)"
+                value={price}
+                onChange={(e) => setPrice(e.target.value)}
+                onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); handleAdd(); } }}
+                placeholder="18000"
+                min="0"
+              />
+              <Input
+                id="item-qty"
+                type="number"
+                label="수량"
+                value={qty}
+                onChange={(e) => setQty(e.target.value)}
+                min="1"
+              />
+            </div>
+            {error && <p role="alert" className="text-sm text-rose-600">{error}</p>}
+            <Button onClick={handleAdd} disabled={people.length === 0}>
+              + 메뉴 추가
+            </Button>
+            {people.length === 0 && (
+              <p className="text-center text-xs text-slate-500">먼저 인원을 추가해 주세요.</p>
+            )}
+          </div>
+
+          {items.length === 0 ? (
+            <div className="mt-4">
+              <EmptyState icon="🍽️" message="추가된 메뉴가 없어요." />
+            </div>
+          ) : (
+            <ul className="mt-4 divide-y divide-slate-100">
+              {items.map((item) => (
+                <li key={item.id} className="flex items-center gap-3 py-2.5">
+                  <div className="min-w-0 flex-1">
+                    <p className="truncate text-sm font-medium text-slate-800">
+                      {item.name}
+                      {item.qty > 1 && <span className="ml-1 text-slate-400">x{item.qty}</span>}
+                    </p>
+                    <p className="mt-0.5 text-xs text-slate-500">
+                      <Badge tone={item.ownerId === SHARED ? 'amber' : 'slate'}>{ownerLabel(item.ownerId)}</Badge>
+                      <span className="ml-2">{won(item.price)} × {item.qty}</span>
+                    </p>
+                  </div>
+                  <span className="flex-shrink-0 text-sm font-semibold text-slate-900">
+                    {won(item.price * item.qty)}
+                  </span>
+                  <Button variant="ghost" size="sm" onClick={() => onRemove(item.id)} aria-label={`${item.name} 삭제`}>
+                    ✕
+                  </Button>
+                </li>
+              ))}
+            </ul>
+          )}
+        </Card>
+      );
+    }
+
+    const DISCOUNT_TYPES = [
+      { value: 'percent', label: '정률 할인 (%)' },
+      { value: 'amount', label: '정액 할인 (원)' },
+    ];
+
+    const ROUND_UNITS = [
+      { value: '1', label: '1원 단위' },
+      { value: '10', label: '10원 단위' },
+      { value: '100', label: '100원 단위' },
+    ];
+
+    function DiscountSection({ discount, onChange, roundUnit, onRoundUnitChange }) {
+      return (
+        <Card>
+          <SectionTitle step="3" title="할인 · 반올림" description="쿠폰이나 카드 할인을 사용 금액 비율대로 나눠 적용해요." />
+
+          <div className="grid gap-3 sm:grid-cols-2">
+            <Select
+              id="discount-type"
+              label="할인 방식"
+              value={discount.type}
+              onChange={(e) => onChange({ ...discount, type: e.target.value })}
+              options={DISCOUNT_TYPES}
+            />
+            <Input
+              id="discount-value"
+              type="number"
+              label={discount.type === 'percent' ? '할인율 (%)' : '할인 금액 (원)'}
+              value={discount.value}
+              onChange={(e) => onChange({ ...discount, value: e.target.value })}
+              placeholder={discount.type === 'percent' ? '10' : '5000'}
+              min="0"
+            />
+          </div>
+
+          <div className="mt-3">
+            <Select
+              id="round-unit"
+              label="1인당 금액 반올림"
+              value={roundUnit}
+              onChange={(e) => onRoundUnitChange(e.target.value)}
+              options={ROUND_UNITS}
+            />
+            <p className="mt-1.5 text-xs text-slate-500">
+              반올림으로 생기는 차액은 가장 많이 낸 사람이 부담합니다.
+            </p>
+          </div>
+        </Card>
+      );
+    }
+
+    function ResultSection({ summary, discount, onCopy, copied }) {
+      const { results, subtotalSum, discountAmount, totalFinal, sharedTotal } = summary;
+
+      if (results.length === 0 || subtotalSum === 0) {
+        return (
+          <Card>
+            <SectionTitle step="4" title="정산 결과" />
+            <EmptyState icon="🧮" message="인원과 메뉴를 넣으면 여기에 1인별 금액이 나와요." />
+          </Card>
+        );
+      }
+
+      return (
+        <Card>
+          <SectionTitle
+            step="4"
+            title="정산 결과"
+            right={<Badge tone="green">{results.length}명</Badge>}
+          />
+
+          <ul className="space-y-2">
+            {results.map((r) => (
+              <li key={r.id} className="rounded-xl bg-slate-50 p-3">
+                <div className="flex items-baseline justify-between gap-3">
+                  <span className="font-semibold text-slate-900">{r.name}</span>
+                  <span className="text-lg font-bold text-indigo-600">{won(r.final)}</span>
+                </div>
+                <div className="mt-1 flex flex-wrap gap-x-3 gap-y-0.5 text-xs text-slate-500">
+                  <span>개인 {won(r.personal)}</span>
+                  {r.shared > 0 && <span>공용 {won(r.shared)}</span>}
+                  {r.discount > 0 && <span className="text-emerald-600">할인 -{won(r.discount)}</span>}
+                  {r.adjusted && <span className="text-amber-600">차액 조정 포함</span>}
+                </div>
+                {r.menus.length > 0 && (
+                  <p className="mt-1.5 truncate text-xs text-slate-400" title={r.menus.join(', ')}>
+                    {r.menus.join(', ')}
+                  </p>
+                )}
+              </li>
+            ))}
+          </ul>
+
+          <dl className="mt-5 space-y-1.5 border-t border-slate-200 pt-4 text-sm">
+            <div className="flex justify-between">
+              <dt className="text-slate-500">총 주문 금액</dt>
+              <dd className="font-medium text-slate-800">{won(subtotalSum)}</dd>
+            </div>
+            {sharedTotal > 0 && (
+              <div className="flex justify-between">
+                <dt className="text-slate-500">그중 공용 메뉴</dt>
+                <dd className="text-slate-600">{won(sharedTotal)}</dd>
+              </div>
+            )}
+            {discountAmount > 0 && (
+              <div className="flex justify-between">
+                <dt className="text-slate-500">
+                  할인 {discount.type === 'percent' ? `(${Math.min(Number(discount.value) || 0, 100)}%)` : '(정액)'}
+                </dt>
+                <dd className="font-medium text-emerald-600">-{won(discountAmount)}</dd>
+              </div>
+            )}
+            <div className="flex justify-between border-t border-slate-200 pt-2 text-base">
+              <dt className="font-semibold text-slate-900">최종 합계</dt>
+              <dd className="font-bold text-slate-900">{won(totalFinal)}</dd>
+            </div>
+          </dl>
+
+          <Button variant="secondary" onClick={onCopy} className="mt-4 w-full">
+            {copied ? '✓ 복사했어요' : '정산 결과 복사하기'}
+          </Button>
+        </Card>
+      );
+    }
+
+    // ========================================
+    // 🚀 App Component
+    // ========================================
+
+    const SAMPLE = {
+      people: [
+        { id: 'p-a', name: '민준' },
+        { id: 'p-b', name: '서연' },
+        { id: 'p-c', name: '지호' },
+      ],
+      items: [
+        { id: 'i-1', name: '삼겹살 3인분', price: 45000, qty: 1, ownerId: SHARED },
+        { id: 'i-2', name: '된장찌개', price: 8000, qty: 1, ownerId: 'p-a' },
+        { id: 'i-3', name: '소주', price: 5000, qty: 2, ownerId: 'p-b' },
+        { id: 'i-4', name: '콜라', price: 3000, qty: 1, ownerId: 'p-c' },
+      ],
+      discount: { type: 'percent', value: '10' },
+      roundUnit: '10',
+    };
+
+    function App() {
+      const saved = useMemo(() => loadState(), []);
+
+      const [people, setPeople] = useState(() => (saved ? saved.people : []));
+      const [items, setItems] = useState(() => (saved ? saved.items : []));
+      const [discount, setDiscount] = useState(() => (saved ? saved.discount : { type: 'percent', value: '' }));
+      const [roundUnit, setRoundUnit] = useState(() => (saved ? saved.roundUnit : '10'));
+      const [confirmReset, setConfirmReset] = useState(false);
+      const [copied, setCopied] = useState(false);
+
+      // 입력이 바뀔 때마다 로컬에 저장한다.
+      useEffect(() => {
+        saveState({ people, items, discount, roundUnit });
+      }, [people, items, discount, roundUnit]);
+
+      useEffect(() => {
+        if (!copied) return;
+        const timer = setTimeout(() => setCopied(false), 1800);
+        return () => clearTimeout(timer);
+      }, [copied]);
+
+      const summary = useMemo(
+        () => calculateSplit(people, items, discount, roundUnit),
+        [people, items, discount, roundUnit]
+      );
+
+      const handleAddPerson = useCallback((name) => {
+        setPeople((prev) => [...prev, { id: nextId(), name }]);
+      }, []);
+
+      const handleRenamePerson = useCallback((id, name) => {
+        setPeople((prev) => prev.map((p) => (p.id === id ? { ...p, name } : p)));
+      }, []);
+
+      // 사람을 지우면 그 사람의 개인 메뉴도 함께 정리한다.
+      const handleRemovePerson = useCallback((id) => {
+        setPeople((prev) => prev.filter((p) => p.id !== id));
+        setItems((prev) => prev.filter((item) => item.ownerId !== id));
+      }, []);
+
+      const handleAddItem = useCallback((item) => {
+        setItems((prev) => [...prev, item]);
+      }, []);
+
+      const handleRemoveItem = useCallback((id) => {
+        setItems((prev) => prev.filter((item) => item.id !== id));
+      }, []);
+
+      const handleCopy = useCallback(async () => {
+        try {
+          await navigator.clipboard.writeText(buildSummaryText(summary));
+          setCopied(true);
+        } catch (e) {
+          window.prompt('아래 내용을 복사하세요', buildSummaryText(summary));
+        }
+      }, [summary]);
+
+      const handleReset = useCallback(() => {
+        setPeople([]);
+        setItems([]);
+        setDiscount({ type: 'percent', value: '' });
+        setRoundUnit('10');
+        setConfirmReset(false);
+      }, []);
+
+      const handleLoadSample = useCallback(() => {
+        setPeople(SAMPLE.people);
+        setItems(SAMPLE.items);
+        setDiscount(SAMPLE.discount);
+        setRoundUnit(SAMPLE.roundUnit);
+      }, []);
+
+      const isEmpty = people.length === 0 && items.length === 0;
+
+      return (
+        <div className="min-h-screen bg-gradient-to-b from-slate-100 to-slate-200/60">
+          <div className="mx-auto max-w-5xl px-4 py-10 sm:px-6 sm:py-14">
+            <Header />
+
+            <div className="mb-5 flex flex-wrap justify-center gap-2">
+              <Button variant="secondary" size="sm" onClick={handleLoadSample}>예시 채우기</Button>
+              <Button
+                variant="ghost"
+                size="sm"
+                onClick={() => setConfirmReset(true)}
+                disabled={isEmpty}
+              >
+                전체 초기화
+              </Button>
+            </div>
+
+            <div className="grid items-start gap-6 lg:grid-cols-2">
+              <div className="space-y-6">
+                <PeopleSection
+                  people={people}
+                  onAdd={handleAddPerson}
+                  onRename={handleRenamePerson}
+                  onRemove={handleRemovePerson}
+                />
+                <ItemsSection
+                  people={people}
+                  items={items}
+                  onAdd={handleAddItem}
+                  onRemove={handleRemoveItem}
+                />
+              </div>
+
+              <div className="space-y-6 lg:sticky lg:top-8">
+                <DiscountSection
+                  discount={discount}
+                  onChange={setDiscount}
+                  roundUnit={roundUnit}
+                  onRoundUnitChange={setRoundUnit}
+                />
+                <ResultSection
+                  summary={summary}
+                  discount={discount}
+                  onCopy={handleCopy}
+                  copied={copied}
+                />
+              </div>
+            </div>
+
+            <footer className="mt-10 pb-8 text-center text-sm text-slate-500">
+              입력한 내용은 이 브라우저에만 저장되며 서버로 전송되지 않아요.
+            </footer>
+          </div>
+
+          <Modal isOpen={confirmReset} onClose={() => setConfirmReset(false)} title="전체 초기화" size="sm">
+            <p className="text-sm text-slate-600">인원과 메뉴가 모두 지워집니다. 계속할까요?</p>
+            <div className="mt-5 flex justify-end gap-2">
+              <Button variant="secondary" onClick={() => setConfirmReset(false)}>취소</Button>
+              <Button variant="danger" onClick={handleReset}>초기화</Button>
+            </div>
+          </Modal>
+        </div>
+      );
+    }
+
+    // ========================================
+    // Rendering
+    // ========================================
+
+    ReactDOM.createRoot(document.getElementById('root')).render(<App />);
+  </script>
+</body>
+</html>

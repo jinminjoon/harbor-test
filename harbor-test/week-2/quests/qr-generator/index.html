@@ -1,0 +1,708 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>QR 코드 생성기</title>
+
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@1.3.9/dist/web/static/pretendard.min.css">
+  <script src="https://cdn.tailwindcss.com/3.4.16"></script>
+  <!-- ⚠️ 모든 CDN 버전 고정. Babel 은 반드시 7.x (8.x 는 인라인 text/babel 미지원) -->
+  <script src="https://unpkg.com/react@18.3.1/umd/react.development.js" crossorigin></script>
+  <script src="https://unpkg.com/react-dom@18.3.1/umd/react-dom.development.js" crossorigin></script>
+  <script src="https://unpkg.com/@babel/standalone@7.25.9/babel.min.js"></script>
+  <!-- QR 생성: 전역 qrcode(typeNumber, ecLevel) 를 노출한다 -->
+  <script src="https://cdn.jsdelivr.net/npm/qrcode-generator@1.4.4/qrcode.js"></script>
+  <script>
+    // 기본 인코더는 Latin-1 이라 한글이 깨진다. 라이브러리가 함께 제공하는 UTF-8 인코더로 교체.
+    if (typeof qrcode !== 'undefined' && qrcode.stringToBytesFuncs && qrcode.stringToBytesFuncs['UTF-8']) {
+      qrcode.stringToBytes = qrcode.stringToBytesFuncs['UTF-8'];
+    }
+  </script>
+
+  <script>
+    tailwind.config = {
+      theme: {
+        extend: {
+          fontFamily: {
+            sans: ['Pretendard', 'system-ui', '-apple-system', 'Malgun Gothic', 'sans-serif'],
+            mono: ['ui-monospace', 'SFMono-Regular', 'Consolas', 'monospace'],
+          },
+        },
+      },
+    };
+  </script>
+
+  <style>
+    @keyframes fadeUp { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
+    .fade-up { animation: fadeUp .3s ease-out both; }
+    /* QR 은 픽셀이 뭉개지면 스캔이 안 되므로 확대 시 보간을 끈다 */
+    .pixelated { image-rendering: pixelated; }
+    /* 색상 입력의 기본 크롬 제거 */
+    input[type="color"] { -webkit-appearance: none; appearance: none; padding: 0; border: none; background: none; cursor: pointer; }
+    input[type="color"]::-webkit-color-swatch-wrapper { padding: 0; }
+    input[type="color"]::-webkit-color-swatch { border: 1px solid #cbd5e1; border-radius: 8px; }
+    @media print {
+      .no-print { display: none !important; }
+      body { background: #fff !important; }
+    }
+  </style>
+</head>
+<body class="min-h-screen bg-slate-100 font-sans text-slate-800 antialiased">
+  <div id="root"></div>
+
+  <script type="text/babel">
+    const { useState, useEffect, useMemo, useCallback, useRef } = React;
+
+    // ========================================
+    // 🔧 Constants
+    // ========================================
+    const EC_LEVELS = [
+      { value: 'L', label: 'L', desc: '약 7% 손상까지 복원' },
+      { value: 'M', label: 'M', desc: '약 15% 손상까지 복원' },
+      { value: 'Q', label: 'Q', desc: '약 25% 손상까지 복원' },
+      { value: 'H', label: 'H', desc: '약 30% 손상까지 복원' },
+    ];
+
+    const SIZES = [
+      { value: 256, label: '256px' },
+      { value: 512, label: '512px' },
+      { value: 1024, label: '1024px' },
+    ];
+
+    const PRESETS = [
+      { name: '기본', fg: '#000000', bg: '#ffffff' },
+      { name: '남색', fg: '#1e293b', bg: '#f8fafc' },
+      { name: '보라', fg: '#5b21b6', bg: '#ffffff' },
+      { name: '초록', fg: '#065f46', bg: '#ffffff' },
+      { name: '자주', fg: '#831843', bg: '#fff1f2' },
+    ];
+
+    const HISTORY_KEY = 'qr:history';
+    const MAX_HISTORY = 8;
+
+    // ========================================
+    // 🔧 QR & URL Utilities
+    // ========================================
+
+    /** 스킴이 없으면 https:// 를 붙이고 URL 인지 판별한다 */
+    function normalizeInput(raw) {
+      const text = raw.trim().replace(/\s+/g, '');
+      if (!text) return { kind: 'empty', value: '' };
+
+      const hasScheme = /^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(text);
+      const candidate = hasScheme ? text : `https://${text}`;
+
+      try {
+        const url = new URL(candidate);
+        const host = url.hostname;
+        const looksLikeHost =
+          host.includes('.') || host === 'localhost' || /^\d{1,3}(\.\d{1,3}){3}$/.test(host);
+        if (looksLikeHost || url.protocol === 'mailto:' || url.protocol === 'tel:') {
+          return { kind: 'url', value: candidate, url, schemeAdded: !hasScheme };
+        }
+      } catch (e) {
+        /* URL 로 파싱되지 않으면 아래에서 텍스트로 처리 */
+      }
+      return { kind: 'text', value: text };
+    }
+
+    function byteLength(str) {
+      try {
+        return new TextEncoder().encode(str).length;
+      } catch (e) {
+        return str.length;
+      }
+    }
+
+    /** QR 모듈 격자 생성. 용량을 넘으면 라이브러리가 예외를 던진다. */
+    function buildMatrix(text, level) {
+      const qr = window.qrcode(0, level); // 0 = 버전 자동 선택
+      qr.addData(text);
+      qr.make();
+      const count = qr.getModuleCount();
+      return { count, isDark: (r, c) => qr.isDark(r, c) };
+    }
+
+    /** 캔버스에 직접 그려 PNG data URL 을 만든다 (정수 배율이라 가장자리가 선명하다) */
+    function renderPng(canvas, matrix, opts) {
+      const total = matrix.count + opts.margin * 2;
+      const scale = Math.max(1, Math.ceil(opts.size / total));
+      const px = total * scale;
+
+      canvas.width = px;
+      canvas.height = px;
+      const ctx = canvas.getContext('2d');
+      ctx.fillStyle = opts.bg;
+      ctx.fillRect(0, 0, px, px);
+      ctx.fillStyle = opts.fg;
+
+      for (let r = 0; r < matrix.count; r += 1) {
+        for (let c = 0; c < matrix.count; c += 1) {
+          if (matrix.isDark(r, c)) {
+            ctx.fillRect((c + opts.margin) * scale, (r + opts.margin) * scale, scale, scale);
+          }
+        }
+      }
+      return { dataUrl: canvas.toDataURL('image/png'), px };
+    }
+
+    /** 같은 행에서 이어지는 검은 칸을 하나의 path 로 합쳐 SVG 를 만든다 */
+    function buildSvg(matrix, opts) {
+      const total = matrix.count + opts.margin * 2;
+      let d = '';
+
+      for (let r = 0; r < matrix.count; r += 1) {
+        let c = 0;
+        while (c < matrix.count) {
+          if (matrix.isDark(r, c)) {
+            const start = c;
+            while (c < matrix.count && matrix.isDark(r, c)) c += 1;
+            const len = c - start;
+            d += `M${start + opts.margin} ${r + opts.margin}h${len}v1h-${len}z`;
+          } else {
+            c += 1;
+          }
+        }
+      }
+
+      return [
+        `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${total} ${total}"`,
+        ` width="${opts.size}" height="${opts.size}" shape-rendering="crispEdges">`,
+        `<rect width="${total}" height="${total}" fill="${opts.bg}"/>`,
+        `<path d="${d}" fill="${opts.fg}"/>`,
+        `</svg>`,
+      ].join('');
+    }
+
+    // 색 대비 — 대비가 낮으면 스캐너가 QR 을 읽지 못한다
+    function hexToRgb(hex) {
+      const m = /^#?([a-f\d]{2})([a-f\d]{2})([a-f\d]{2})$/i.exec(hex);
+      return m ? [parseInt(m[1], 16), parseInt(m[2], 16), parseInt(m[3], 16)] : [0, 0, 0];
+    }
+
+    function luminance(hex) {
+      const [r, g, b] = hexToRgb(hex).map((v) => {
+        const c = v / 255;
+        return c <= 0.03928 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
+      });
+      return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    }
+
+    function contrastRatio(a, b) {
+      const la = luminance(a);
+      const lb = luminance(b);
+      return (Math.max(la, lb) + 0.05) / (Math.min(la, lb) + 0.05);
+    }
+
+    function safeFileName(parsed) {
+      if (parsed.kind === 'url') {
+        try {
+          return parsed.url.hostname.replace(/[^a-z0-9.-]/gi, '') || 'qr';
+        } catch (e) {
+          return 'qr';
+        }
+      }
+      return 'qr';
+    }
+
+    function loadHistory() {
+      try {
+        const raw = window.localStorage.getItem(HISTORY_KEY);
+        const parsed = raw ? JSON.parse(raw) : [];
+        return Array.isArray(parsed) ? parsed : [];
+      } catch (e) {
+        return [];
+      }
+    }
+
+    function saveHistory(list) {
+      try {
+        window.localStorage.setItem(HISTORY_KEY, JSON.stringify(list));
+      } catch (e) {
+        /* 저장 실패는 무시 */
+      }
+    }
+
+    /** 입력이 멈춘 뒤에만 QR 을 다시 만들기 위한 디바운스 */
+    function useDebounced(value, delay) {
+      const [debounced, setDebounced] = useState(value);
+      useEffect(() => {
+        const id = setTimeout(() => setDebounced(value), delay);
+        return () => clearTimeout(id);
+      }, [value, delay]);
+      return debounced;
+    }
+
+    // ========================================
+    // 🎨 Design System Components
+    // ========================================
+    function Button({ variant = 'primary', size = 'md', className = '', children, ...props }) {
+      const base = 'inline-flex items-center justify-center gap-1.5 rounded-xl font-semibold transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-violet-400 focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-40';
+      const variants = {
+        primary: 'bg-violet-600 text-white hover:bg-violet-700',
+        secondary: 'border border-slate-300 bg-white text-slate-700 hover:bg-slate-50',
+        ghost: 'text-slate-500 hover:bg-slate-200/70',
+        danger: 'border border-red-200 bg-white text-red-600 hover:bg-red-50',
+      };
+      const sizes = { sm: 'h-8 px-3 text-xs', md: 'h-10 px-4 text-sm', lg: 'h-12 px-5 text-[15px]' };
+      return <button className={`${base} ${variants[variant]} ${sizes[size]} ${className}`} {...props}>{children}</button>;
+    }
+
+    function Card({ className = '', children, ...props }) {
+      return <div className={`rounded-2xl bg-white shadow-sm ring-1 ring-slate-200/70 ${className}`} {...props}>{children}</div>;
+    }
+
+    function Badge({ tone = 'slate', className = '', children }) {
+      const tones = {
+        slate: 'bg-slate-100 text-slate-600',
+        violet: 'bg-violet-50 text-violet-700',
+        amber: 'bg-amber-50 text-amber-700',
+        red: 'bg-red-50 text-red-700',
+        emerald: 'bg-emerald-50 text-emerald-700',
+      };
+      return <span className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-xs font-semibold ${tones[tone]} ${className}`}>{children}</span>;
+    }
+
+    function Input({ label, value, onChange, placeholder, error, hint, id, autoFocus }) {
+      return (
+        <div>
+          {label ? <label htmlFor={id} className="mb-1.5 block text-sm font-semibold text-slate-700">{label}</label> : null}
+          <input
+            id={id}
+            type="text"
+            value={value}
+            onChange={(e) => onChange(e.target.value)}
+            placeholder={placeholder}
+            autoFocus={autoFocus}
+            inputMode="url"
+            autoComplete="off"
+            spellCheck="false"
+            aria-invalid={error ? 'true' : undefined}
+            className={`w-full rounded-xl border bg-white px-4 py-3.5 text-base outline-none transition-colors focus:ring-2 ${error ? 'border-red-400 focus:border-red-400 focus:ring-red-100' : 'border-slate-300 focus:border-violet-400 focus:ring-violet-100'}`}
+          />
+          {error ? <p className="mt-1.5 text-sm text-red-600" role="alert">{error}</p> : hint ? <p className="mt-1.5 text-xs text-slate-400">{hint}</p> : null}
+        </div>
+      );
+    }
+
+    function SegmentedControl({ label, options, value, onChange, describe }) {
+      return (
+        <div>
+          <div className="mb-1.5 flex items-baseline justify-between gap-2">
+            <span className="text-sm font-semibold text-slate-700">{label}</span>
+            {describe ? <span className="truncate text-xs text-slate-400">{describe}</span> : null}
+          </div>
+          <div className="flex rounded-xl bg-slate-100 p-1" role="group" aria-label={label}>
+            {options.map((opt) => (
+              <button
+                key={opt.value}
+                onClick={() => onChange(opt.value)}
+                aria-pressed={value === opt.value}
+                className={`flex-1 rounded-lg px-2 py-2 text-sm font-semibold transition-colors ${value === opt.value ? 'bg-white text-violet-700 shadow-sm' : 'text-slate-500 hover:text-slate-700'}`}
+              >
+                {opt.label}
+              </button>
+            ))}
+          </div>
+        </div>
+      );
+    }
+
+    function ColorField({ label, value, onChange }) {
+      return (
+        <div className="flex items-center gap-2.5">
+          <input
+            type="color"
+            value={value}
+            onChange={(e) => onChange(e.target.value)}
+            aria-label={label}
+            className="h-10 w-10 flex-none rounded-lg"
+          />
+          <div className="min-w-0">
+            <p className="text-sm font-semibold text-slate-700">{label}</p>
+            <p className="font-mono text-xs uppercase text-slate-400">{value}</p>
+          </div>
+        </div>
+      );
+    }
+
+    // ========================================
+    // 🧩 Layout Components
+    // ========================================
+    function Header() {
+      return (
+        <header className="bg-gradient-to-br from-violet-600 via-violet-600 to-fuchsia-600 px-5 pb-14 pt-10 text-white">
+          <div className="mx-auto max-w-5xl">
+            <Badge className="bg-white/15 text-white ring-1 ring-white/25">⚡ 설치 없이 브라우저에서 바로</Badge>
+            <h1 className="mt-3 text-3xl font-bold tracking-tight sm:text-4xl">QR 코드 생성기</h1>
+            <p className="mt-2 max-w-2xl text-sm leading-relaxed text-violet-100 sm:text-base">
+              웹사이트 주소를 입력하면 즉시 QR 코드로 바꿔 줍니다. 색과 크기를 고르고 PNG 또는 SVG로 내려받으세요.
+            </p>
+          </div>
+        </header>
+      );
+    }
+
+    function Footer() {
+      return (
+        <footer className="border-t border-slate-200 bg-white py-8 text-center no-print">
+          <p className="text-xs leading-relaxed text-slate-400">
+            QR 코드는 브라우저 안에서만 만들어지며, 입력한 주소는 서버로 전송되지 않습니다.<br />
+            최근 기록은 이 브라우저에만 저장됩니다. QR Code는 DENSO WAVE의 등록상표입니다.
+          </p>
+        </footer>
+      );
+    }
+
+    // ========================================
+    // 📄 Page Components
+    // ========================================
+    function InputPanel({ raw, setRaw, parsed, bytes }) {
+      const tooLong = bytes > 800;
+
+      return (
+        <Card className="px-5 py-5 sm:px-6">
+          <Input
+            id="url"
+            label="웹사이트 주소"
+            value={raw}
+            onChange={setRaw}
+            placeholder="example.com 또는 https://example.com/page"
+            hint="https:// 를 생략해도 자동으로 붙습니다"
+            autoFocus
+          />
+
+          {parsed.kind !== 'empty' ? (
+            <div className="mt-3 flex flex-wrap items-center gap-2">
+              {parsed.kind === 'url'
+                ? <Badge tone="emerald">✓ 유효한 주소</Badge>
+                : <Badge tone="amber">URL 형식이 아니에요 · 텍스트 QR로 만듭니다</Badge>}
+              {parsed.schemeAdded ? <Badge tone="slate">https:// 자동 추가</Badge> : null}
+              <Badge tone={tooLong ? 'amber' : 'slate'}>{bytes.toLocaleString()}바이트</Badge>
+            </div>
+          ) : null}
+
+          {parsed.kind !== 'empty' ? (
+            <p className="mt-3 break-all rounded-xl bg-slate-50 px-3.5 py-2.5 font-mono text-xs leading-relaxed text-slate-500">
+              {parsed.value}
+            </p>
+          ) : null}
+
+          {tooLong ? (
+            <p className="mt-2 text-xs leading-relaxed text-amber-700">
+              내용이 길어 QR 격자가 촘촘해집니다. 스캔이 잘 안 되면 짧은 주소를 쓰거나 크기를 키우세요.
+            </p>
+          ) : null}
+        </Card>
+      );
+    }
+
+    function OptionsPanel({ options, setOption }) {
+      const ratio = contrastRatio(options.fg, options.bg);
+      const inverted = luminance(options.fg) > luminance(options.bg);
+      const lowContrast = ratio < 3;
+
+      return (
+        <Card className="space-y-5 px-5 py-5 sm:px-6">
+          <SegmentedControl
+            label="크기"
+            describe="내려받을 해상도"
+            options={SIZES}
+            value={options.size}
+            onChange={(v) => setOption('size', v)}
+          />
+
+          <SegmentedControl
+            label="오류 복원 수준"
+            describe={EC_LEVELS.find((l) => l.value === options.level).desc}
+            options={EC_LEVELS}
+            value={options.level}
+            onChange={(v) => setOption('level', v)}
+          />
+
+          <div>
+            <div className="mb-1.5 flex items-baseline justify-between">
+              <span className="text-sm font-semibold text-slate-700">여백</span>
+              <span className="text-xs text-slate-400">{options.margin}칸{options.margin < 2 ? ' · 4칸 권장' : ''}</span>
+            </div>
+            <input
+              type="range"
+              min="0"
+              max="6"
+              step="1"
+              value={options.margin}
+              onChange={(e) => setOption('margin', Number(e.target.value))}
+              aria-label="여백"
+              className="w-full accent-violet-600"
+            />
+          </div>
+
+          <div>
+            <span className="mb-2 block text-sm font-semibold text-slate-700">색상</span>
+            <div className="flex flex-wrap gap-2">
+              {PRESETS.map((p) => {
+                const active = options.fg === p.fg && options.bg === p.bg;
+                return (
+                  <button
+                    key={p.name}
+                    onClick={() => { setOption('fg', p.fg); setOption('bg', p.bg); }}
+                    aria-pressed={active}
+                    className={`flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-semibold transition-colors ${active ? 'border-violet-400 bg-violet-50 text-violet-700' : 'border-slate-200 text-slate-600 hover:bg-slate-50'}`}
+                  >
+                    <span className="h-3.5 w-3.5 rounded-full border border-slate-300" style={{ background: p.fg }} />
+                    {p.name}
+                  </button>
+                );
+              })}
+            </div>
+
+            <div className="mt-3 grid grid-cols-2 gap-3">
+              <ColorField label="전경" value={options.fg} onChange={(v) => setOption('fg', v)} />
+              <ColorField label="배경" value={options.bg} onChange={(v) => setOption('bg', v)} />
+            </div>
+
+            {lowContrast || inverted ? (
+              <p className="mt-3 rounded-xl bg-amber-50 px-3 py-2.5 text-xs leading-relaxed text-amber-800">
+                ⚠️ {inverted ? '전경이 배경보다 밝습니다. 반전된 QR은 인식하지 못하는 스캐너가 많습니다. ' : ''}
+                {lowContrast ? `명도 대비가 ${ratio.toFixed(1)}:1로 낮습니다. 3:1 이상을 권장합니다.` : ''}
+              </p>
+            ) : (
+              <p className="mt-3 text-xs text-slate-400">명도 대비 {ratio.toFixed(1)}:1 · 스캔에 충분합니다.</p>
+            )}
+          </div>
+        </Card>
+      );
+    }
+
+    function PreviewPanel({ parsed, png, svgText, options, libError, genError, fileBase }) {
+      const [copied, setCopied] = useState(false);
+      const [copyError, setCopyError] = useState(false);
+
+      // 복사 결과 표시는 잠깐만 유지
+      useEffect(() => {
+        if (!copied && !copyError) return undefined;
+        const id = setTimeout(() => { setCopied(false); setCopyError(false); }, 1800);
+        return () => clearTimeout(id);
+      }, [copied, copyError]);
+
+      const download = (href, ext) => {
+        const stamp = new Date().toISOString().slice(0, 10);
+        const a = document.createElement('a');
+        a.href = href;
+        a.download = `qr-${fileBase}-${stamp}.${ext}`;
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+      };
+
+      const downloadSvg = () => {
+        const blob = new Blob([svgText], { type: 'image/svg+xml;charset=utf-8' });
+        const href = URL.createObjectURL(blob);
+        download(href, 'svg');
+        setTimeout(() => URL.revokeObjectURL(href), 1000);
+      };
+
+      const copyImage = () => {
+        if (!navigator.clipboard || !window.ClipboardItem) {
+          setCopyError(true);
+          return;
+        }
+        fetch(png.dataUrl)
+          .then((res) => res.blob())
+          .then((blob) => navigator.clipboard.write([new window.ClipboardItem({ 'image/png': blob })]))
+          .then(() => setCopied(true))
+          .catch(() => setCopyError(true));
+      };
+
+      if (libError) {
+        return (
+          <Card className="px-6 py-12 text-center">
+            <p className="text-4xl" aria-hidden="true">🔌</p>
+            <p className="mt-3 font-semibold text-slate-700">QR 라이브러리를 불러오지 못했습니다</p>
+            <p className="mt-1 text-sm leading-relaxed text-slate-400">
+              인터넷 연결을 확인하고 새로고침해 주세요.<br />CDN(jsdelivr) 접근이 막힌 환경일 수 있습니다.
+            </p>
+          </Card>
+        );
+      }
+
+      if (parsed.kind === 'empty') {
+        return (
+          <Card className="px-6 py-16 text-center">
+            <p className="text-5xl" aria-hidden="true">🔗</p>
+            <p className="mt-4 font-semibold text-slate-700">주소를 입력하면 여기에 QR이 나타납니다</p>
+            <p className="mt-1 text-sm text-slate-400">입력과 동시에 자동으로 만들어집니다.</p>
+          </Card>
+        );
+      }
+
+      if (genError) {
+        return (
+          <Card className="px-6 py-12 text-center">
+            <p className="text-4xl" aria-hidden="true">⚠️</p>
+            <p className="mt-3 font-semibold text-slate-700">QR로 만들 수 없습니다</p>
+            <p className="mt-1 text-sm leading-relaxed text-slate-400">{genError}</p>
+          </Card>
+        );
+      }
+
+      if (!png) return null;
+
+      return (
+        <Card className="fade-up overflow-hidden">
+          <div className="flex items-center justify-center px-6 py-8" style={{ background: options.bg }}>
+            <img
+              src={png.dataUrl}
+              alt={`${parsed.value} 의 QR 코드`}
+              width="260"
+              height="260"
+              className="pixelated h-[260px] w-[260px]"
+            />
+          </div>
+
+          <div className="border-t border-slate-100 px-5 py-4 no-print">
+            <div className="grid grid-cols-2 gap-2">
+              <Button size="lg" onClick={() => download(png.dataUrl, 'png')}>PNG 저장</Button>
+              <Button variant="secondary" size="lg" onClick={downloadSvg} disabled={!svgText}>SVG 저장</Button>
+            </div>
+            <div className="mt-2 grid grid-cols-2 gap-2">
+              <Button variant="ghost" size="md" onClick={copyImage}>
+                {copied ? '✓ 복사됨' : copyError ? '복사 미지원' : '이미지 복사'}
+              </Button>
+              <Button variant="ghost" size="md" onClick={() => window.print()}>인쇄</Button>
+            </div>
+            <p className="mt-3 text-center text-xs leading-relaxed text-slate-400">
+              PNG {png.px}×{png.px}px · 복원 수준 {options.level} · 여백 {options.margin}칸<br />
+              SVG는 해상도 제한 없이 확대할 수 있습니다
+            </p>
+          </div>
+        </Card>
+      );
+    }
+
+    function HistoryPanel({ items, onPick, onClear }) {
+      if (items.length === 0) return null;
+      return (
+        <Card className="overflow-hidden no-print">
+          <div className="flex items-center justify-between border-b border-slate-100 px-5 py-3.5">
+            <h2 className="text-sm font-bold text-slate-900">최근 만든 주소 <span className="text-slate-400">{items.length}</span></h2>
+            <Button variant="ghost" size="sm" onClick={onClear}>전체 삭제</Button>
+          </div>
+          <ul className="divide-y divide-slate-100">
+            {items.map((item) => (
+              <li key={item}>
+                <button onClick={() => onPick(item)} className="flex w-full items-center gap-3 px-5 py-3 text-left hover:bg-slate-50">
+                  <span className="flex-none text-slate-300" aria-hidden="true">🔗</span>
+                  <span className="min-w-0 flex-1 truncate font-mono text-xs text-slate-600">{item}</span>
+                  <span className="flex-none text-xs font-semibold text-violet-600">불러오기</span>
+                </button>
+              </li>
+            ))}
+          </ul>
+        </Card>
+      );
+    }
+
+    // ========================================
+    // 🚀 App Component
+    // ========================================
+    function App() {
+      const [raw, setRaw] = useState('');
+      const [options, setOptions] = useState({ size: 512, level: 'M', margin: 4, fg: '#000000', bg: '#ffffff' });
+      const [png, setPng] = useState(null);
+      const [svgText, setSvgText] = useState('');
+      const [genError, setGenError] = useState(null);
+      const [history, setHistory] = useState(loadHistory);
+      const libError = typeof window.qrcode === 'undefined';
+
+      // PNG 를 만들 때만 쓰는 오프스크린 캔버스 — 매번 새로 만들지 않는다
+      const canvasRef = useRef(null);
+
+      const debouncedRaw = useDebounced(raw, 250);
+      const parsed = useMemo(() => normalizeInput(debouncedRaw), [debouncedRaw]);
+      const bytes = useMemo(() => byteLength(parsed.value || ''), [parsed.value]);
+      const setOption = useCallback((key, value) => setOptions((prev) => ({ ...prev, [key]: value })), []);
+
+      // 입력·옵션이 바뀌면 PNG 와 SVG 를 다시 만든다 (동기 계산이라 로딩 상태가 없다)
+      useEffect(() => {
+        if (libError || parsed.kind === 'empty') {
+          setPng(null);
+          setSvgText('');
+          setGenError(null);
+          return;
+        }
+
+        try {
+          const matrix = buildMatrix(parsed.value, options.level);
+          if (!canvasRef.current) canvasRef.current = document.createElement('canvas');
+          setPng(renderPng(canvasRef.current, matrix, options));
+          setSvgText(buildSvg(matrix, options));
+          setGenError(null);
+        } catch (e) {
+          setPng(null);
+          setSvgText('');
+          setGenError('내용이 너무 길어 QR 코드 용량을 넘었습니다. 더 짧은 주소를 사용하거나 복원 수준을 L로 낮춰 보세요.');
+        }
+      }, [parsed.value, parsed.kind, options, libError]);
+
+      // 유효한 주소가 만들어지면 기록에 남긴다 (중복 제거, 최대 8개)
+      useEffect(() => {
+        if (parsed.kind !== 'url' || !png) return;
+        setHistory((prev) => {
+          if (prev[0] === parsed.value) return prev;
+          const next = [parsed.value, ...prev.filter((v) => v !== parsed.value)].slice(0, MAX_HISTORY);
+          saveHistory(next);
+          return next;
+        });
+      }, [parsed.kind, parsed.value, png]);
+
+      const clearHistory = useCallback(() => {
+        setHistory([]);
+        saveHistory([]);
+      }, []);
+
+      const fileBase = useMemo(() => safeFileName(parsed), [parsed]);
+
+      return (
+        <div className="min-h-screen">
+          <Header />
+
+          <main className="mx-auto -mt-10 max-w-5xl px-5 pb-12">
+            <div className="grid gap-4 lg:grid-cols-[1fr_360px]">
+              {/* 입력 · 옵션 · 기록 */}
+              <div className="space-y-4">
+                <InputPanel raw={raw} setRaw={setRaw} parsed={parsed} bytes={bytes} />
+                <div className="no-print">
+                  <OptionsPanel options={options} setOption={setOption} />
+                </div>
+                <HistoryPanel items={history} onPick={setRaw} onClear={clearHistory} />
+              </div>
+
+              {/* 미리보기 */}
+              <div className="lg:sticky lg:top-5 lg:self-start">
+                <PreviewPanel
+                  parsed={parsed}
+                  png={png}
+                  svgText={svgText}
+                  options={options}
+                  libError={libError}
+                  genError={genError}
+                  fileBase={fileBase}
+                />
+              </div>
+            </div>
+          </main>
+
+          <Footer />
+        </div>
+      );
+    }
+
+    // ========================================
+    // Rendering
+    // ========================================
+    ReactDOM.createRoot(document.getElementById('root')).render(<App />);
+  </script>
+</body>
+</html>
